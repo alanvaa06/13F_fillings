@@ -1,13 +1,39 @@
+<div align="center">
+
 # 13F Holdings Tracker
 
-**Dashboard en vivo:** https://alanvaa06.github.io/13F_fillings/ (se publica automáticamente desde `output/dashboard.html` en cada push a `main`; el reporte queda en `/report.md` y los CSV en la raíz del sitio).
+**Pipeline que lee los 13F-HR de SEC EDGAR, clasifica las tenencias de 92 managers institucionales y sigue sus cambios trimestre a trimestre en un dashboard en vivo**
+
+[![Dashboard en vivo](https://img.shields.io/badge/dashboard-en%20vivo-2ea44f?logo=github)](https://alanvaa06.github.io/13F_fillings/)
+[![Pages](https://github.com/alanvaa06/13F_fillings/actions/workflows/pages.yml/badge.svg)](https://github.com/alanvaa06/13F_fillings/actions/workflows/pages.yml)
+![Python](https://img.shields.io/badge/Python-3776ab?logo=python&logoColor=white)
+![pandas](https://img.shields.io/badge/pandas-150458?logo=pandas&logoColor=white)
+![Plotly](https://img.shields.io/badge/Plotly-3f4f75?logo=plotly&logoColor=white)
+![Fuente](https://img.shields.io/badge/fuente-SEC%20EDGAR-1f4fd8)
+
+[Inicio rápido](#inicio-rápido) · [Configuración](#configuración) · [Datos publicados](#datos-publicados) · [Universo](#universo-de-managers) · [Cómo funciona](#cómo-funciona) · [Estructura](#estructura-del-proyecto) · [Limitaciones](#limitaciones-del-13f-que-conviene-recordar) · [Roadmap](#roadmap)
+
+| 92 | 40 | ~4,200 | ~16 M |
+| :---: | :---: | :---: | :---: |
+| managers | trimestres publicados<br/><sub>2016Q4–2026Q3</sub> | filings (originales y enmiendas) | renglones de tenencias |
+
+</div>
+
+---
+
+> **Dashboard en vivo:** https://alanvaa06.github.io/13F_fillings/ (se publica automáticamente desde `output/dashboard.html` en cada push a `main`; el reporte queda en `/report.md` y los CSV en la raíz del sitio).
 
 Pipeline de datos que se conecta directamente a **SEC EDGAR**, descarga los formularios **13F-HR** de un universo de managers institucionales, los parsea, clasifica cada posición (tipo de activo, sector, subyacente) y construye un **tracker de cambios en tenencia y exposición** por tipo de activo, por fondo y por tipo de manager, con un reporte analítico y un dashboard interactivo.
 
-```
-SEC EDGAR ──► ingest ──► parse ──► classify ──► track ──► analyze ──► dashboard.html + report.md + CSV
- (submissions API,        XML        reglas +      diff QoQ,    insights
-  Archives XML)           13F        Naive Bayes   flujo/precio
+```mermaid
+flowchart LR
+    sec[("SEC EDGAR<br/>submissions API, Archives XML")] -->|"ingest"| raw["data/raw"]
+    raw -->|"parse<br/>XML 13F, enmiendas, unidades"| parsed["Libros por trimestre"]
+    parsed -->|"classify<br/>reglas + Naive Bayes"| cls["Posiciones clasificadas"]
+    cls -->|"cusip_links"| track["track<br/>diff QoQ, flujo / precio"]
+    track --> analyze["analyze<br/>insights"]
+    analyze --> out["dashboard.html<br/>report.md · CSV"]
+    out -->|"GitHub Pages"| site(["Dashboard en vivo"])
 ```
 
 ## Inicio rápido
@@ -47,6 +73,18 @@ Salidas en `output/`:
 | `cusip_links.csv` | Enlaces CUSIP viejo → nuevo detectados por trimestre (nombres, tenedores antes/después, traslape de tenedores, factor de conversión de títulos) |
 
 Con datos reales, `holdings.csv`, `changes.csv`, `consensus.csv`, `company_moves.csv` y `put_call.csv` pesan decenas de MB o varios GB, así que no se versionan (están en `.gitignore`) y no se publican en el sitio. `holdings.csv` y `changes.csv` solo se escriben con `build --position-csv`; sus equivalentes Parquet (`data/processed/`) se escriben siempre. El dashboard embebe solo las emisoras y subyacentes con más movimiento por trimestre (los KPIs sí usan el universo completo). El selector de trimestre recorre los 40 trimestres y todas las vistas responden a él. El detalle por posición de cada trimestre (movimientos, emisoras, consenso, opciones, detalle por manager) vive en `output/dashboard_data/<trimestre>.json` y se carga al seleccionarlo; los últimos 4 trimestres (`--detail-quarters`) van además embebidos en el HTML. Por eso el dashboard debe abrirse por HTTP (GitHub Pages o `python -m http.server` dentro de `output/`); abierto como archivo local solo muestra el detalle de los trimestres embebidos.
+
+## Configuración
+
+Variables de entorno que lee el código (`sec13f/config.py`, `sec13f/cli.py`):
+
+| Variable | Uso |
+|---|---|
+| `SEC_USER_AGENT` | Nombre y email con los que la SEC exige identificarse en cada petición |
+| `SEC_RPS` | Peticiones por segundo a EDGAR. Default: 8 (la SEC permite hasta 10) |
+| `OPENFIGI_API_KEY` | Opcional: acelera `enrich-issuers` (sin key, OpenFIGI admite 25 peticiones/min) |
+
+La configuración de datos vive en `config/`: [`managers.json`](config/managers.json) (universo), [`issuers.json`](config/issuers.json) (maestro de emisores) y [`benchmarks.example.json`](config/benchmarks.example.json) (índices externos opcionales).
 
 ## Datos publicados
 
@@ -103,6 +141,28 @@ Además, un modelo de *huella de cartera* infiere el tipo de manager (índice, q
 
 **Análisis y salida (`sec13f/analysis.py`, `report.py`, `dashboard.py`).** Genera bullets de lectura del trimestre (flujos, mezcla de activos, rotación sectorial, consenso, mayores movimientos, rotación por manager, discrepancias de perfil, opciones), el reporte Markdown y el dashboard HTML (Plotly.js desde CDN, datos embebidos, tema claro/oscuro).
 
+## Estructura del proyecto
+
+```
+sec13f/
+  cli.py            # comandos: sample, fetch, verify, build, enrich-issuers, all
+  edgar_client.py   # cliente EDGAR (User-Agent, límite de peticiones, caché)
+  ingest.py         # descarga de filings 13F-HR / 13F-HR/A
+  parser.py         # XML (y texto pre-2013), enmiendas, unidades
+  classify.py       # maestro + reglas + Naive Bayes; perfil de manager
+  cusip_links.py    # continuidad de CUSIP
+  tracker.py        # diff QoQ, flujo vs precio, exposición, consenso
+  sectors.py        # posicionamiento sectorial y benchmark implícito
+  movers.py         # movimientos por empresa
+  enrich.py         # OpenFIGI + SIC de la SEC
+  analysis.py, report.py, dashboard.py, templates/
+  sample.py         # generador de datos de muestra
+config/             # managers, emisores, benchmarks
+output/             # dashboard, reporte y CSV publicados
+tests/              # pytest
+.github/workflows/pages.yml   # publica output/ en GitHub Pages
+```
+
 ## Tests
 
 ```bash
@@ -123,3 +183,11 @@ El generador (`sec13f/sample.py`) simula 60 trimestres con un factor de mercado 
 - Enriquecer el maestro de valores con un proveedor externo (OpenFIGI / SEC `company_tickers.json`) para cubrir CUSIPs no vistos.
 - Clasificación asistida por LLM para emisores ambiguos y para resumir la narrativa del trimestre.
 - Alertas: nuevas posiciones de consenso, cambios de exposición sectorial mayores a N pp, picos de puts.
+
+---
+
+<div align="center">
+
+Creado por **Alan Vazquez, CFA** ([@alanvaa06](https://github.com/alanvaa06))
+
+</div>
